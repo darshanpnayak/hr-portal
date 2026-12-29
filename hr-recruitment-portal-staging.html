@@ -947,7 +947,7 @@ async function loadFromGitHub(){
       return;
     }
     // ── Fall back to Excel (first-time or if JSON not yet created) ──
-    const resp=await fetch(GITHUB_DATA_URL+'?_='+Date.now());
+    let resp;try{resp=await fetch(GITHUB_DATA_URL+'?_='+Date.now());if(!resp.ok)throw 0;}catch(e){resp=await fetch('HR-Recruitment-Data.xlsx?_='+Date.now());}
     if(!resp.ok)throw new Error('HTTP '+resp.status+' – file not found on GitHub');
     const buf=await resp.arrayBuffer();
     fileName='HR-Recruitment-Data.xlsx';
@@ -2995,9 +2995,8 @@ async function _syncUsersFromGitHub(){
   // Public read — no auth needed
   // hrp_users.json format: {users:[...], wt:"shared_write_token"} OR legacy plain array
   try{
-    const r=await fetch(GITHUB_USERS_RAW+'?_='+Date.now());
-    if(!r.ok)return;
-    const raw=await r.json();
+    const raw=await _fetchJsonMulti([GITHUB_USERS_RAW+'?_='+Date.now(),'hrp_users.json?_='+Date.now()]);
+    if(!raw)return;
     // Handle both formats: plain array (legacy) and {users,wt} object
     const ghUsers=Array.isArray(raw)?raw:(raw.users||[]);
     // Decode the write token (XOR-scrambled + base64 in the file)
@@ -3057,25 +3056,24 @@ function _scheduleGHDataSave(){
   clearTimeout(_ghDataSaveTimer);
   _ghDataSaveTimer=setTimeout(()=>{_pushDataToGitHub();},2000); // 8s debounce
 }
+async function _fetchJsonMulti(urls){
+  for(const u of urls){
+    try{const r=await fetch(u);if(r.ok)return await r.json();}catch(e){}
+  }
+  return null;
+}
 async function _loadDataFromGitHub(){
-  // Use GitHub API (authenticated) when token available — no CDN cache, always fresh.
-  // Fall back to raw URL (5-min CDN cache) when no token yet.
+  // Order: authenticated API -> raw.githubusercontent.com -> same-origin file (works when raw/api hosts are blocked)
   try{
-    let d;
+    let d=null;
     const token=_getWriteToken();
     if(token){
-      // API response: {sha, content (base64), encoding}
-      const r=await fetch(GITHUB_DATA_JSON_API,{headers:{Authorization:'Bearer '+token,'Accept':'application/vnd.github+json'}});
-      if(!r.ok)return false;
-      const meta=await r.json();
-      if(!meta.content)return false;
-      d=JSON.parse(decodeURIComponent(escape(atob(meta.content.replace(/\n/g,'')))));
-    }else{
-      // No token yet (first load before users.json is read) — use raw URL
-      const r=await fetch(GITHUB_DATA_JSON_RAW+'?_='+Date.now());
-      if(!r.ok)return false;
-      d=await r.json();
+      try{
+        const r=await fetch(GITHUB_DATA_JSON_API,{headers:{Authorization:'Bearer '+token,'Accept':'application/vnd.github+json'}});
+        if(r.ok){const meta=await r.json();if(meta.content)d=JSON.parse(decodeURIComponent(escape(atob(meta.content.replace(/\n/g,'')))));}
+      }catch(e){}
     }
+    if(!d)d=await _fetchJsonMulti([GITHUB_DATA_JSON_RAW+'?_='+Date.now(),'hrp_data.json?_='+Date.now()]);
     if(!d||!Array.isArray(d.jobs))return false;
     jobs=d.jobs||[];candidates=d.candidates||[];intSchedule=d.intSchedule||[];
     intLog=d.intLog||[];selections=d.selections||[];auditLog=d.auditLog||[];
